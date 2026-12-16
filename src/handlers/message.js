@@ -44,7 +44,7 @@ export async function handleMessage(ctx) {
     'setup', 'newbaby', 'joinbaby', 'scan', 'log', 'logs', 'dashboard',
     'pd', 'weight', 'milestone', 'about', 'week', 'tip', 'reset',
     'reminders', 'urgent', 'undo', 'share', 'view',
-    'family', 'follow', 'unfollow', 'health', 'bug',
+    'family', 'follow', 'unfollow', 'health', 'bug', 'care', 'growth',
   ]);
   if (text.startsWith('/')) {
     const cmd = text.slice(1).split(/[\s@]/)[0].toLowerCase();

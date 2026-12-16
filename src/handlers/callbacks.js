@@ -14,11 +14,15 @@ import { handleModeCallback, handleDeliveryTypeCallback, handleBabyRoleCallback 
 import { sendDailyBriefing, handleEpdsAnswer } from './message.js';
 import { handleResetConfirm, handleTip } from './commands.js';
 import { sendProInvoice } from '../billing.js';
+import { handleCareCallback } from '../growth.js';
 import { Markup } from 'telegraf';
 
 export async function handleCallback(ctx) {
   const data   = ctx.callbackQuery.data;
   const userId = ctx.from.id;
+
+  // ── /care fake door ──────────────────────────────────────────────────────────
+  if (data.startsWith('care_')) return handleCareCallback(ctx);
 
   // ── Billing ────────────────────────────────────────────────────────────────
   if (data === 'billing_pro') {
