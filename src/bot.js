@@ -22,6 +22,7 @@ import { registerBabyLog } from './babyLog/index.js';
 import { sendProInvoice, handlePreCheckout, handleSuccessfulPayment, handleGrantPro, handleCreateGift, handleRedeem } from './billing.js';
 import { handleFeedback, handleAnnounce } from './feedback.js';
 import { recordErrors, registerHealth } from './health.js';
+import { recordStart, handleCare, handleGrowth } from './growth.js';
 import http from 'http';
 
 recordErrors();
@@ -55,7 +56,7 @@ registerHealth(bot, { supabase });
 
 // ── Commands ───────────────────────────────────────────────────────────────────
 
-bot.start(ctx    => handleMessage(ctx));
+bot.start(async ctx => { await recordStart(ctx); return handleMessage(ctx); });
 bot.help(ctx     => handleMessage(ctx));
 bot.command('switch',    ctx => handleMessage(ctx));
 bot.command('about',     ctx => handleAbout(ctx));
@@ -72,6 +73,8 @@ bot.command('redeem',   ctx => handleRedeem(ctx));
 bot.command('feedback', ctx => handleFeedback(ctx));
 bot.command('bug',      ctx => handleFeedback(ctx));
 bot.command('announce', ctx => handleAnnounce(ctx, bot));
+bot.command('care',     ctx => handleCare(ctx));
+bot.command('growth',   ctx => handleGrowth(ctx));
 bot.command('help',      ctx => handleMessage(ctx));
 
 // ── Text messages ──────────────────────────────────────────────────────────────
@@ -112,6 +115,7 @@ async function start() {
     { command: 'addcombo',   description: '🍶🍼 Pro: save a formula+breast combo — /addcombo 90 60 Name' },
     { command: 'mycombos',   description: '🍶🍼 Pro: view & manage saved combos' },
     { command: 'redeem',     description: '🎁 Redeem a Pro gift code' },
+    { command: 'care',       description: '🤍 Confinement care: tell us what would help' },
     { command: 'kb',         description: '⌨️ Refresh the bottom keyboard' },
     { command: 'bug',        description: '🐞 Report a problem' },
     { command: 'feedback',   description: '📝 Send feedback or a feature request' },

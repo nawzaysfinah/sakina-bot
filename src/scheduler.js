@@ -12,6 +12,7 @@
  */
 
 import { alertOwner } from './health.js';
+import { maybeSendCarePrompt } from './growth.js';
 import cron from 'node-cron';
 import {
   getAllUsers, getCompletedTaskIds,
@@ -236,6 +237,8 @@ async function sendMorningBriefing(user) {
     }
   );
 
+  // T2 fake door: once-only, eligible mums only; never throws
+  await maybeSendCarePrompt(botInstance.telegram, user);
 }
 // Baby brief is now merged into sendOvernightReport (sent once at 7am as a combined message)
 
