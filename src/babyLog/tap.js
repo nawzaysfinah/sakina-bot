@@ -875,6 +875,17 @@ export function registerTapLog(bot, { supabase, queries }) {
     await ctx.editMessageText(`😴 Sleep logged: ${fmt(startMs)} – ${fmt(endMs)} (${durStr}) ✅`, { parse_mode: 'Markdown' });
   });
 
+  bot.action(/^rec:sskip:(\d+-\d+)$/, async (ctx) => {
+    const baby = await q.babyFor(ctx.from.id);
+    if (!baby) return ctx.answerCbQuery('Set up a profile first');
+    // Remembered so the web app and later reviews don't suggest it again.
+    const { error } = await supabase.from('sleep_guess_dismissed')
+      .upsert({ baby_id: baby.id, guess_key: ctx.match[1] }, { ignoreDuplicates: true });
+    if (error) console.error('sleep guess dismiss failed', error.message);
+    await ctx.answerCbQuery('Noted');
+    await ctx.editMessageText('_Not asleep, noted_', { parse_mode: 'Markdown' });
+  });
+
   bot.action('rec:skip', async (ctx) => {
     await ctx.answerCbQuery('Skipped');
     await ctx.editMessageText('_Skipped_', { parse_mode: 'Markdown' });

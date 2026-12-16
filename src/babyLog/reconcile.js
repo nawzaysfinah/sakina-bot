@@ -1,6 +1,9 @@
 // Evening reconciliation report — sent at 8:30pm SGT.
 // 1. Feed merge candidates: same-type feeds 30–90 min apart that weren't auto-merged.
-// 2. Sleep inference candidates: event gaps 30 min–6h with no sleep logged.
+// 2. Likely unlogged sleeps, guessed from the feeds and nappies around them
+//    (see sleepGuess.js). Guesses already answered in the web app are skipped.
+
+import { guessSleeps, guessReason } from './sleepGuess.js';
 
 const SG_OFFSET_MS = 8 * 3600 * 1000;
 
@@ -29,13 +32,17 @@ export async function sendReconciliationReport(bot, supabase, queries) {
   for (const c of caregivers) {
     const { start, end } = dayBoundsUtc(today);
 
-    const { data: events } = await supabase.from('baby_events')
+    // Two weeks of entries so the guesses can learn this baby's rhythm.
+    const { data: recent } = await supabase.from('baby_events')
       .select('id, kind, start_at, end_at, detail, source')
       .eq('baby_id', c.babies.id)
       .eq('source', 'tap')
-      .gte('start_at', start)
+      .gte('start_at', new Date(Date.now() - 14 * 864e5).toISOString())
       .lt('start_at', end)
       .order('start_at', { ascending: true });
+    const events = (recent || []).filter(e => new Date(e.start_at) >= new Date(start));
+    const { data: skipped } = await supabase.from('sleep_guess_dismissed')
+      .select('guess_key').eq('baby_id', c.babies.id);
 
     if (!events?.length) continue;
 
@@ -55,25 +62,11 @@ export async function sendReconciliationReport(bot, supabase, queries) {
       }
     }
 
-    // ── Sleep inference candidates ───────────────────────────────────────────
-    // Gaps between active events (non-sleep) that have no sleep record overlapping
-    const active = events.filter(e => e.kind !== 'sleep' && e.kind !== 'pd_question');
-    const sleeps = events.filter(e => e.kind === 'sleep');
-    const sleepCandidates = [];
-    for (let i = 1; i < active.length; i++) {
-      const gapStart = new Date(active[i - 1].start_at);
-      const gapEnd   = new Date(active[i].start_at);
-      const gapMin   = (gapEnd - gapStart) / 60000;
-      if (gapMin < 30 || gapMin > 360) continue;
-      const covered = sleeps.some(s => {
-        const ss = new Date(s.start_at);
-        const se = s.end_at ? new Date(s.end_at) : null;
-        return ss < gapEnd && (!se || se > gapStart);
-      });
-      if (!covered) {
-        sleepCandidates.push({ gapStart, gapEnd, gapMin: Math.round(gapMin) });
-      }
-    }
+    // ── Likely unlogged sleeps ──────────────────────────────────────────────
+    const sleepCandidates = guessSleeps(recent || [], {
+      since: new Date(start).getTime(),
+      dismissed: new Set((skipped || []).map(r => r.guess_key)),
+    });
 
     const total = mergeCandidates.length + sleepCandidates.length;
     if (total === 0) continue;
@@ -102,19 +95,17 @@ export async function sendReconciliationReport(bot, supabase, queries) {
         });
       }
 
-      for (const { gapStart, gapEnd, gapMin } of sleepCandidates) {
-        const startSec = Math.floor(gapStart.getTime() / 1000);
-        const endSec   = Math.floor(gapEnd.getTime() / 1000);
-        const h        = Math.floor(gapMin / 60);
-        const m        = gapMin % 60;
-        const durStr   = h > 0 ? `${h}h ${m}m` : `${m}m`;
-        const msgText  = `😴 *Log sleep?*\n${clockSgt(gapStart)} – ${clockSgt(gapEnd)} (${durStr})\nNo sleep event recorded for this gap.`;
+      for (const g of sleepCandidates) {
+        const h       = Math.floor(g.minutes / 60);
+        const m       = g.minutes % 60;
+        const durStr  = h > 0 ? `${h}h ${m}m` : `${m}m`;
+        const msgText = `😴 *Asleep ${clockSgt(g.start)} – ${clockSgt(g.end)}?* (${durStr})\nNo sleep logged ${guessReason(g, clockSgt)}.`;
         await bot.telegram.sendMessage(c.telegram_user_id, msgText, {
           parse_mode: 'Markdown',
           reply_markup: {
             inline_keyboard: [[
-              { text: '✅ Log sleep', callback_data: `rec:sleep:${startSec}:${endSec}` },
-              { text: '❌ Skip',      callback_data: 'rec:skip' },
+              { text: '✅ Log sleep',  callback_data: `rec:sleep:${g.start / 1000}:${g.end / 1000}` },
+              { text: '❌ Not asleep', callback_data: `rec:sskip:${g.key}` },
             ]],
           },
         });

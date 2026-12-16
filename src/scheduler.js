@@ -11,6 +11,7 @@
  *  - Vaccination reminders (3 days before due date)
  */
 
+import { alertOwner } from './health.js';
 import cron from 'node-cron';
 import {
   getAllUsers, getCompletedTaskIds,
@@ -52,7 +53,7 @@ export function initScheduler(bot, { babyLog, supabase } = {}) {
         await sendOvernightReport(botInstance, supabaseRef, babyLogRef.queries);
       }
     } catch (e) {
-      console.error('overnight report failed', e);
+      await alertOwner(bot, 'Overnight report', e);
     }
   }, { timezone: 'Asia/Singapore' });
 
@@ -65,10 +66,37 @@ export function initScheduler(bot, { babyLog, supabase } = {}) {
         const { sendReconciliationReport } = await import('./babyLog/reconcile.js');
         await sendReconciliationReport(botInstance, supabaseRef, babyLogRef.queries);
       }
-    } catch (e) { console.error('reconciliation report failed', e); }
+    } catch (e) { await alertOwner(bot, 'Evening review', e); }
   }, { timezone: 'Asia/Singapore' });
 
-  console.log('📅 Scheduler started — hourly timezone-aware briefings, weekly Sunday summary, daily health checks, 7am overnight reports, 8:30pm reconciliation');
+  // ── Daily 8pm SGT — conversational summary for parents & followers ───────
+  cron.schedule('0 20 * * *', async () => {
+    if (!babyLogRef || !supabaseRef) return;
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Singapore' });
+    try {
+      if (await babyLogRef.queries.claimJob('daily_summary', today)) {
+        const { sendDailySummaries } = await import('./babyLog/summary.js');
+        await sendDailySummaries(botInstance, supabaseRef, babyLogRef.queries);
+      }
+    } catch (e) { await alertOwner(bot, 'Daily summary', e); }
+  }, { timezone: 'Asia/Singapore' });
+
+  // ── Every minute — quiet updates to family followers ─────────────────────
+  let notifying = false;
+  cron.schedule('* * * * *', async () => {
+    if (!babyLogRef || !supabaseRef || notifying) return;
+    notifying = true;
+    try {
+      const { notifyFollowers } = await import('./babyLog/family.js');
+      await notifyFollowers(botInstance, supabaseRef, babyLogRef.queries);
+    } catch (e) {
+      await alertOwner(bot, 'Family updates', e);
+    } finally {
+      notifying = false;
+    }
+  });
+
+  console.log('📅 Scheduler started — hourly timezone-aware briefings, weekly Sunday summary, daily health checks, 7am overnight reports, 8pm summary, 8:30pm review, family updates every minute');
 }
 
 // ── Hourly dispatcher ─────────────────────────────────────────────────────────

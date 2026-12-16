@@ -5,7 +5,14 @@ import { supabase } from './db.js';
 // ── /feedback <text> ───────────────────────────────────────────────────────────
 
 export async function handleFeedback(ctx) {
-  const text = ctx.message.text.replace(/^\/feedback\s*/i, '').trim();
+  const isBug = /^\/bug\b/i.test(ctx.message.text);
+  const text = ctx.message.text.replace(/^\/(feedback|bug)(@\S+)?\s*/i, '').trim();
+  if (!text && isBug) {
+    return ctx.reply(
+      '🐞 *Report a problem:*\n\nUsage: `/bug <what went wrong>`\n\n_For example: /bug the 3pm feed shows twice in the web app. Say what you did, what you expected, and what happened._',
+      { parse_mode: 'Markdown' },
+    );
+  }
   if (!text) {
     return ctx.reply(
       '📝 *Send us feedback:*\n\nUsage: `/feedback <your message>`\n\n_Tell us what\'s working, what\'s not, or what you wish Sakina could do._',
@@ -15,7 +22,7 @@ export async function handleFeedback(ctx) {
 
   await supabase.from('feedback').insert({
     user_id: ctx.from.id,
-    message: text,
+    message: isBug ? `[Bug] ${text}` : text,
   });
 
   // Optionally create a GitHub issue if GITHUB_TOKEN + GITHUB_REPO are set
@@ -23,7 +30,7 @@ export async function handleFeedback(ctx) {
   const repo  = process.env.GITHUB_REPO; // e.g. "nawzaysfinah/sakina-bot"
   if (token && repo) {
     const name  = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || 'User';
-    const title = `[Feedback] ${text.slice(0, 72)}${text.length > 72 ? '...' : ''}`;
+    const title = `[${isBug ? 'Bug' : 'Feedback'}] ${text.slice(0, 72)}${text.length > 72 ? '...' : ''}`;
     const body  = `**From:** ${name} (Telegram ID: \`${ctx.from.id}\`)\n**Date:** ${new Date().toISOString()}\n\n---\n\n${text}`;
     await fetch(`https://api.github.com/repos/${repo}/issues`, {
       method: 'POST',
@@ -32,6 +39,7 @@ export async function handleFeedback(ctx) {
     }).catch(() => {}); // non-blocking — feedback is already in DB
   }
 
+  if (isBug) return ctx.reply('Thanks, the problem has been logged and will be looked at 🌿');
   return ctx.reply('Thanks! Your feedback has been logged. We review it regularly and use it to improve Sakina 🌿');
 }
 

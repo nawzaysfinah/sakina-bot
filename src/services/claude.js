@@ -5,7 +5,7 @@
 
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`;
 
-async function callGemini(systemPrompt, userPrompt) {
+export async function callGemini(systemPrompt, userPrompt, { temperature = 0.2 } = {}) {
   const url = `${GEMINI_URL}?key=${process.env.GEMINI_API_KEY}`;
 
   const res = await fetch(url, {
@@ -14,7 +14,7 @@ async function callGemini(systemPrompt, userPrompt) {
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      generationConfig: { temperature: 0.2 },
+      generationConfig: { temperature },
     }),
   });
 

@@ -21,7 +21,10 @@ import { supabase } from './db.js';
 import { registerBabyLog } from './babyLog/index.js';
 import { sendProInvoice, handlePreCheckout, handleSuccessfulPayment, handleGrantPro, handleCreateGift, handleRedeem } from './billing.js';
 import { handleFeedback, handleAnnounce } from './feedback.js';
+import { recordErrors, registerHealth } from './health.js';
 import http from 'http';
+
+recordErrors();
 
 // ── Bot setup ──────────────────────────────────────────────────────────────────
 
@@ -48,6 +51,8 @@ const babyLog = registerBabyLog(bot, {
   miniAppBasePath: '/app',
 });
 
+registerHealth(bot, { supabase });
+
 // ── Commands ───────────────────────────────────────────────────────────────────
 
 bot.start(ctx    => handleMessage(ctx));
@@ -65,6 +70,7 @@ bot.command('grantpro', ctx => handleGrantPro(ctx));
 bot.command('giftpro',  ctx => handleCreateGift(ctx));
 bot.command('redeem',   ctx => handleRedeem(ctx));
 bot.command('feedback', ctx => handleFeedback(ctx));
+bot.command('bug',      ctx => handleFeedback(ctx));
 bot.command('announce', ctx => handleAnnounce(ctx, bot));
 bot.command('help',      ctx => handleMessage(ctx));
 
@@ -98,12 +104,16 @@ async function start() {
     { command: 'newbaby',   description: '🤍 Set up a baby profile' },
     { command: 'urgent',    description: '🚨 Emergency danger signs & contacts' },
     { command: 'undo',      description: '↩️ Unmark last logged task' },
+    { command: 'family',    description: '👨‍👩‍👧 Invite grandparents & family to follow the baby' },
+    { command: 'follow',    description: '🔔 Follow a baby (with a code), or your own' },
+    { command: 'unfollow',  description: '🔕 Stop baby updates' },
     { command: 'share',     description: '🔗 Share your journal with partner/doula' },
     { command: 'pro',        description: '⭐ Upgrade to Pro (feed predictions + overnight report)' },
     { command: 'addcombo',   description: '🍶🍼 Pro: save a formula+breast combo — /addcombo 90 60 Name' },
     { command: 'mycombos',   description: '🍶🍼 Pro: view & manage saved combos' },
     { command: 'redeem',     description: '🎁 Redeem a Pro gift code' },
     { command: 'kb',         description: '⌨️ Refresh the bottom keyboard' },
+    { command: 'bug',        description: '🐞 Report a problem' },
     { command: 'feedback',   description: '📝 Send feedback or a feature request' },
     { command: 'about',     description: 'ℹ️ What is Sakina?' },
     { command: 'reset',     description: '⚠️ Reset your profile and start fresh' },
