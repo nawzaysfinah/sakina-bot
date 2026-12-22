@@ -81,14 +81,41 @@ export function initScheduler(bot, { babyLog, supabase } = {}) {
     } catch (e) { await alertOwner(bot, 'Daily summary', e); }
   }, { timezone: 'Asia/Singapore' });
 
-  // ── Every minute — quiet updates to family followers ─────────────────────
+  // ── Daily 7am SGT — good-morning note for family followers ───────────────
+  cron.schedule('0 7 * * *', async () => {
+    if (!babyLogRef || !supabaseRef) return;
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Singapore' });
+    try {
+      if (await babyLogRef.queries.claimJob('family_morning', today)) {
+        const { sendFamilyMornings } = await import('./babyLog/groups.js');
+        await sendFamilyMornings(botInstance, supabaseRef, babyLogRef.queries);
+      }
+    } catch (e) { await alertOwner(bot, 'Family morning note', e); }
+  }, { timezone: 'Asia/Singapore' });
+
+  // ── Sunday 10am SGT — the week's story for parents & family ──────────────
+  cron.schedule('0 10 * * 0', async () => {
+    if (!babyLogRef || !supabaseRef) return;
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Singapore' });
+    try {
+      if (await babyLogRef.queries.claimJob('weekly_story', today)) {
+        const { sendWeeklyStories } = await import('./babyLog/summary.js');
+        await sendWeeklyStories(botInstance, supabaseRef, babyLogRef.queries);
+      }
+    } catch (e) { await alertOwner(bot, 'Weekly story', e); }
+  }, { timezone: 'Asia/Singapore' });
+
+  // ── Every minute — family updates: quiet messages, group cards, records ──
   let notifying = false;
   cron.schedule('* * * * *', async () => {
     if (!babyLogRef || !supabaseRef || notifying) return;
     notifying = true;
     try {
       const { notifyFollowers } = await import('./babyLog/family.js');
+      const { updateLiveCards, celebrateRecords } = await import('./babyLog/groups.js');
       await notifyFollowers(botInstance, supabaseRef, babyLogRef.queries);
+      await updateLiveCards(botInstance, supabaseRef, babyLogRef.queries);
+      await celebrateRecords(botInstance, supabaseRef, babyLogRef.queries);
     } catch (e) {
       await alertOwner(bot, 'Family updates', e);
     } finally {
@@ -96,7 +123,7 @@ export function initScheduler(bot, { babyLog, supabase } = {}) {
     }
   });
 
-  console.log('📅 Scheduler started — hourly timezone-aware briefings, weekly Sunday summary, daily health checks, 7am overnight reports, 8pm summary, 8:30pm review, family updates every minute');
+  console.log('📅 Scheduler started — hourly timezone-aware briefings, weekly Sunday summary, daily health checks, 7am overnight reports, 8pm summary, 8:30pm review, family updates every minute, family morning note, Sunday weekly story');
 }
 
 // ── Hourly dispatcher ─────────────────────────────────────────────────────────

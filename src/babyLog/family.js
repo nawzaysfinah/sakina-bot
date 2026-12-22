@@ -6,9 +6,13 @@
 //   /follow CODE     anyone: start following with a code from /family
 //   /follow          caregivers: follow your own baby (e.g. while at work)
 //   /unfollow        stop
+//
+// In a family group chat the same commands connect the whole group; see
+// groups.js for what a group receives.
 
 import { Markup } from 'telegraf';
 import { clock, span } from './format.js';
+import { isGroupId, refreshCard } from './groups.js';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const INVITE_DAYS = 7;
@@ -33,12 +37,13 @@ export function registerFamily(bot, { supabase, queries }) {
 
     const { data: followers } = await supabase.from('baby_followers')
       .select('chat_id, name, is_caregiver').eq('baby_id', baby.id).order('created_at');
-    const list = (followers || []).map(f => `• ${plain(f.name)}${f.is_caregiver ? ' (parent)' : ''}`).join('\n');
+    const list = (followers || []).map(f => `• ${plain(f.name)}${isGroupId(f.chat_id) ? ' (group chat)' : f.is_caregiver ? ' (parent)' : ''}`).join('\n');
 
     await ctx.reply(
       `👨‍👩‍👧 *Invite family to follow ${plain(baby.name)}*\n\n` +
       `Forward the next message to them. They'll get a quiet message each time something is logged, plus a summary at 8pm. They can't log or change anything.\n\n` +
-      `The code works for ${INVITE_DAYS} days.` +
+      `The code works for ${INVITE_DAYS} days.\n\n` +
+      `*Family group chat:* add me to the group and send /follow there. The group gets one pinned card that updates itself, a morning note and the evening story, instead of a message per entry.` +
       (list ? `\n\n*Following now:*\n${list}` : ''),
       {
         parse_mode: 'Markdown',
@@ -69,6 +74,8 @@ export function registerFamily(bot, { supabase, queries }) {
       babyId = baby.id; babyName = baby.name; isCaregiver = true;
     }
 
+    if (isGroupId(ctx.chat.id)) return followAsGroup(ctx, babyId, babyName);
+
     const { error } = await supabase.from('baby_followers').upsert({
       baby_id: babyId, chat_id: ctx.chat.id, name: firstName(ctx.from), is_caregiver: isCaregiver,
     });
@@ -80,7 +87,31 @@ export function registerFamily(bot, { supabase, queries }) {
       `At 8pm you'll get a short summary of the day.\n\nTo stop, send /unfollow.`);
   });
 
+  async function followAsGroup(ctx, babyId, babyName) {
+    // A group is never treated as a parent, so watch-outs never reach it.
+    const { error } = await supabase.from('baby_followers').upsert({
+      baby_id: babyId, chat_id: ctx.chat.id, name: ctx.chat.title || 'Family group', is_caregiver: false,
+    });
+    if (error) { console.error('group follow failed', error.message); return ctx.reply(NO_TABLES); }
+    await ctx.reply(
+      `This group now follows ${babyName} 🤍\n\n` +
+      `I’ll keep one card pinned here that updates itself whenever something is logged, so there’s no stream of messages. ` +
+      `You’ll also get a good-morning note at 7am, the day’s story at 8pm, a weekly story on Sundays, and the odd celebration.`);
+    const card = await refreshCard(bot, supabase, queries, ctx.chat.id, { repost: true })
+      .catch(e => { console.error('first card failed', e.description || e.message); return 'failed'; });
+    if (card === 'unpinned') {
+      await ctx.reply('To keep the card pinned at the top: make me an admin of this group with only the “Pin messages” permission. I’ll pin it straight away.');
+    } else if (card === 'failed' || card === null) {
+      await ctx.reply('The live card needs a one-time database update (supabase_groups.sql). Everything else is working.');
+    }
+  }
+
   bot.command('unfollow', async (ctx) => {
+    if (isGroupId(ctx.chat.id)) {
+      const { data: f } = await supabase.from('baby_followers').select('baby_id').eq('chat_id', ctx.chat.id).maybeSingle();
+      const baby = await queries.babyFor(ctx.from.id);
+      if (f && baby?.id !== f.baby_id) return ctx.reply('Only a parent can stop updates here. Or remove me from the group.');
+    }
     const { data, error } = await supabase.from('baby_followers').delete().eq('chat_id', ctx.chat.id).select('baby_id');
     if (error) return ctx.reply(NO_TABLES);
     return ctx.reply(data?.length ? 'Done. You won’t get any more updates. Send /follow with a new code to start again.' : 'You weren’t following anyone.');
@@ -123,7 +154,8 @@ function describe(e, babyName) {
 // Runs every minute. Each entry is claimed once in job_runs, so restarts
 // and overlapping runs never send anything twice.
 export async function notifyFollowers(bot, supabase, queries, now = Date.now()) {
-  const { data: followers, error } = await supabase.from('baby_followers').select('baby_id, chat_id');
+  // Groups get the live card instead of a message per entry.
+  const { data: followers, error } = await supabase.from('baby_followers').select('baby_id, chat_id').gt('chat_id', 0);
   if (error || !followers?.length) return 0;
 
   const babyIds = [...new Set(followers.map(f => f.baby_id))];

@@ -39,6 +39,8 @@ const DAILY = [
   ['overnight_report', 'Overnight report (7am)'],
   ['daily_summary', 'Daily summary (8pm)'],
   ['evening_reconcile', 'Evening review (8:30pm)'],
+  ['family_morning', 'Family morning note (7am)'],
+  ['weekly_story', 'Weekly story (Sun 10am)'],
 ];
 
 export function registerHealth(bot, { supabase }) {
@@ -65,6 +67,9 @@ export function registerHealth(bot, { supabase }) {
 
     const { count, error: famErr } = await supabase.from('baby_followers').select('*', { count: 'exact', head: true });
     lines.push(famErr ? 'Family followers: ❌ tables missing (run supabase_family.sql)' : `Family followers: ${count}`);
+    const { data: groups, error: grpErr } = await supabase.from('baby_followers').select('live_msg_id').lt('chat_id', 0);
+    if (grpErr) lines.push('Group live cards: ❌ run supabase_groups.sql');
+    else if (groups?.length) lines.push(`Group chats: ${groups.length} (${groups.filter(g => g.live_msg_id).length} with a live card)`);
 
     const { data: runs } = await supabase.from('job_runs').select('job, ran_at')
       .in('job', [...DAILY.map(([j]) => j), 'notify']).order('ran_at', { ascending: false }).limit(200);

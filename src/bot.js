@@ -22,6 +22,7 @@ import { registerBabyLog } from './babyLog/index.js';
 import { sendProInvoice, handlePreCheckout, handleSuccessfulPayment, handleGrantPro, handleCreateGift, handleRedeem } from './billing.js';
 import { handleFeedback, handleAnnounce } from './feedback.js';
 import { recordErrors, registerHealth } from './health.js';
+import { groupGate } from './babyLog/groups.js';
 import http from 'http';
 
 recordErrors();
@@ -41,6 +42,10 @@ bot.catch((err, ctx) => {
   console.error(`Error handling update ${ctx.updateType}:`, err);
   ctx.reply('Something went wrong — please try again in a moment 🌿').catch(() => {});
 });
+
+// ── Family group chats: only group commands get through ───────────────────────
+
+bot.use(groupGate(bot));
 
 // ── Baby log — register BEFORE any other photo handler ─────────────────────────
 
@@ -90,6 +95,9 @@ bot.on(message('successful_payment'), ctx => handleSuccessfulPayment(ctx));
 // ── Start bot ──────────────────────────────────────────────────────────────────
 
 const WEBHOOK_URL = process.env.WEBHOOK_URL;
+// Telegram keeps the last list it was given, so name every type we handle.
+// my_chat_member tells us when the bot is added to or removed from a group.
+const ALLOWED_UPDATES = ['message', 'callback_query', 'pre_checkout_query', 'my_chat_member'];
 const PORT        = parseInt(process.env.PORT || '3000', 10);
 
 async function start() {
@@ -120,6 +128,13 @@ async function start() {
     { command: 'start',     description: '▶️ Restart onboarding' },
   ]).catch(err => console.warn('setMyCommands failed (non-fatal):', err.message));
 
+  // Group chats see only the commands that work there.
+  await bot.telegram.setMyCommands([
+    { command: 'follow',   description: '🔔 Parents: connect this group to your baby' },
+    { command: 'now',      description: '👶 Show the live card again' },
+    { command: 'unfollow', description: '🔕 Parents: stop updates in this group' },
+  ], { scope: { type: 'all_group_chats' } }).catch(err => console.warn('group commands failed (non-fatal):', err.message));
+
   if (WEBHOOK_URL) {
     // ── Webhook mode (production) ────────────────────────────────────────────
     const webhookPath = `/bot${process.env.BOT_TOKEN}`;
@@ -127,7 +142,7 @@ async function start() {
 
     // drop_pending_updates clears any queued updates that failed while the
     // bot was down — prevents a flood of stale messages on restart.
-    await bot.telegram.setWebhook(fullUrl, { drop_pending_updates: true });
+    await bot.telegram.setWebhook(fullUrl, { drop_pending_updates: true, allowed_updates: ALLOWED_UPDATES });
 
     // Confirm Telegram accepted the webhook
     const info = await bot.telegram.getWebhookInfo();
@@ -170,7 +185,7 @@ async function start() {
       res.statusCode = 404; res.end('Not found');
     }).listen(PORT, () => console.log(`   HTTP server on port ${PORT} (polling mode)`));
 
-    bot.launch().catch(err => console.error('Polling error:', err));
+    bot.launch({ allowedUpdates: ALLOWED_UPDATES }).catch(err => console.error('Polling error:', err));
     console.log('🤖 Sakina bot started via polling (no WEBHOOK_URL set)');
   }
 

@@ -6,7 +6,7 @@
 // into friendly sentences. "Things to keep an eye on" is written here, not by
 // the AI, and only goes to parents.
 
-import { addDays, currentRowDateStr } from './format.js';
+import { addDays, currentRowDateStr, clock, dayLabel } from './format.js';
 import { ageDaysOf } from './brief.js';
 import { callGemini } from '../services/claude.js';
 
@@ -157,8 +157,9 @@ export async function writeSummary(facts) {
   return templateSummary(facts);
 }
 
-export function composeMessage(facts, body, { forParents }) {
+export function composeMessage(facts, body, { forParents, rhythm = null }) {
   const lines = [`🌙 ${facts.babyName}'s day (${facts.period})`, '', body];
+  if (rhythm) lines.push('', `🧭 Getting to know ${facts.babyName}'s rhythm`, rhythm);
   if (forParents && facts.watch.length) lines.push('', 'Things to keep an eye on:', ...facts.watch.map(w => `• ${w}`));
   lines.push('', 'Typical ranges: NHS and the US National Sleep Foundation. Every baby is different.');
   return lines.join('\n');
@@ -189,15 +190,17 @@ export async function sendDailySummaries(bot, supabase, queries, now = new Date(
   let sent = 0;
   for (const { baby, parents, others } of babies.values()) {
     try {
-      const [rows, weightKg] = await Promise.all([
+      const [rows, weightKg, events] = await Promise.all([
         queries.days(baby.id, addDays(day, -7), day),
         latestWeightKg(supabase, baby.id),
+        dayEvents(supabase, baby.id, day),
       ]);
       const facts = buildFacts({ baby, rows: rows || [], day, weightKg, now });
       if (!facts) continue; // nothing logged today
       const body = await writeSummary(facts);
+      const rhythm = rhythmNote({ babyName: baby.name, events, day });
       for (const [ids, forParents] of [[parents, true], [others, false]]) {
-        const text = composeMessage(facts, body, { forParents });
+        const text = composeMessage(facts, body, { forParents, rhythm });
         for (const chatId of ids) {
           await bot.telegram.sendMessage(chatId, text).then(() => { sent += 1; },
             e => console.error('daily summary failed for', chatId, e.description || e.message));
@@ -205,6 +208,208 @@ export async function sendDailySummaries(bot, supabase, queries, now = new Date(
       }
     } catch (e) {
       console.error('daily summary failed for baby', baby.id, e.message);
+    }
+  }
+  return sent;
+}
+
+// ── Getting to know the baby's rhythm ────────────────────────────────────────
+//
+// One short, data-backed observation a day, so whoever looks after the baby
+// next (grandparents included) learns this baby's patterns, not an average
+// baby's. A different topic each day; topics without enough data are skipped.
+// Worked out here, not by the AI, and written without he/she.
+
+const MIN = 60 * 1000;
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+
+// The notebook day `day` runs 7pm the day before to 7pm on `day` (SGT).
+export function dayBounds(day) {
+  const end = new Date(`${day}T19:00:00+08:00`).getTime();
+  return { start: end - 24 * 60 * MIN, end };
+}
+
+async function dayEvents(supabase, babyId, day) {
+  const { start, end } = dayBounds(day);
+  const { data } = await supabase.from('baby_events').select('kind, start_at, end_at, detail')
+    .eq('baby_id', babyId).eq('source', 'tap').in('kind', ['sleep', 'feed', 'diaper'])
+    .gte('start_at', new Date(start - 3 * 60 * MIN).toISOString()).lt('start_at', new Date(end).toISOString());
+  return (data || []).map(e => ({ ...e, t: new Date(e.start_at).getTime(), te: e.end_at ? new Date(e.end_at).getTime() : null }))
+    .sort((a, b) => a.t - b.t);
+}
+
+// Feeds within 45 minutes of each other (a top-up, a second side) count as one.
+function feedSessions(events) {
+  const out = [];
+  for (const f of events.filter(e => e.kind === 'feed')) {
+    const busy = f.detail?.type === 'latch' ? (f.detail.duration_min || 20) : 15;
+    const last = out[out.length - 1];
+    if (last && f.t - last.t < 45 * MIN) last.end = Math.max(last.end, f.t + busy * MIN);
+    else out.push({ t: f.t, end: f.t + busy * MIN });
+  }
+  return out;
+}
+
+const TOPICS = [
+  function wakeWindow(name, ev, start) {
+    const sleeps = ev.filter(e => e.kind === 'sleep' && e.te);
+    const gaps = [];
+    for (let i = 1; i < sleeps.length; i++) {
+      const g = (sleeps[i].t - sleeps[i - 1].te) / MIN;
+      if (sleeps[i].t >= start && g >= 20 && g <= 240) gaps.push(g);
+    }
+    if (gaps.length < 2) return null;
+    return `Between sleeps today, ${name} stayed awake for about ${hrs(median(gaps))} at a time ` +
+      `(${hrs(Math.min(...gaps))} to ${hrs(Math.max(...gaps))}). That stretch is called the wake window. ` +
+      'Near the end of it, look for tired signs like yawning, rubbing eyes, staring into space or fussing. ' +
+      'Settling down at that point is usually easier than waiting until overtired.';
+  },
+  function feedGap(name, ev, start) {
+    const s = feedSessions(ev);
+    const gaps = [];
+    for (let i = 1; i < s.length; i++) {
+      const g = (s[i].t - s[i - 1].t) / MIN;
+      if (s[i].t >= start && g >= 60 && g <= 360) gaps.push(g);
+    }
+    if (gaps.length < 3) return null;
+    return `Feeds today came about every ${hrs(median(gaps))} (${hrs(Math.min(...gaps))} to ${hrs(Math.max(...gaps))}), ` +
+      'counted from the start of one feed to the start of the next. Hunger shows before crying does: ' +
+      'turning the head to search, sucking on hands and smacking lips are early signs. Crying is a late one.';
+  },
+  function feedToSleep(name, ev, start) {
+    const s = feedSessions(ev);
+    const waits = [];
+    for (const sl of ev.filter(e => e.kind === 'sleep' && e.t >= start)) {
+      const f = s.filter(x => x.t <= sl.t && sl.t - x.t <= 120 * MIN).pop();
+      const w = f && (sl.t - f.end) / MIN;
+      if (f && w >= 0 && w <= 60) waits.push(w);
+    }
+    if (waits.length < 2) return null;
+    return `After a feed today, ${name} usually fell asleep within about ${hrs(Math.max(5, median(waits)))}. ` +
+      'A feed, a burp, then a calm and dim room is often the gentlest way into sleep.';
+  },
+  function nappyFirst(name, ev, start) {
+    const s = feedSessions(ev).filter(x => x.t >= start);
+    const nappies = ev.filter(e => e.kind === 'diaper');
+    const first = s.filter(x => nappies.some(n => n.t <= x.t && x.t - n.t <= 30 * MIN)).length;
+    if (s.length < 4 || first < 2) return null;
+    return `${first} of today's ${s.length} feeds started with a nappy change. ` +
+      `Changing ${name} before a feed helps with waking up a little, which often means a fuller feed.`;
+  },
+  function longStretch(name, ev, start) {
+    const best = ev.filter(e => e.kind === 'sleep' && e.te && e.t >= start)
+      .map(e => ({ e, m: (e.te - e.t) / MIN })).sort((a, b) => b.m - a.m)[0];
+    if (!best || best.m < 90) return null;
+    return `${name}'s longest sleep today started at ${clock(best.e.start_at)} and lasted ${hrs(best.m)}. ` +
+      'Knowing when the long stretch tends to come makes it easier to plan a night of looking after the baby.';
+  },
+];
+
+export function rhythmNote({ babyName, events, day }) {
+  const { start } = dayBounds(day);
+  const offset = Math.floor(start / (24 * 60 * MIN)) % TOPICS.length;
+  for (let i = 0; i < TOPICS.length; i++) {
+    const note = TOPICS[(offset + i) % TOPICS.length](babyName, events || [], start);
+    if (note) return note;
+  }
+  return null;
+}
+
+// ── Sunday story ─────────────────────────────────────────────────────────────
+
+const WEEKLY_SYSTEM = `You write a short Sunday update about a baby's past week for parents and grandparents, sent on Telegram.
+Rules:
+- Use only the facts given. Never invent or estimate a number, time or event.
+- 90 to 150 words in two short paragraphs. No headings, bullet points or markdown.
+- Warm, calm and a little celebratory, like a proud friend who is good with numbers. At most one emoji.
+- First paragraph: what a typical day looked like this week. Second: what changed compared with the week before, using only the changes given, and the best night if given. If there are no changes, say the week was steady.
+- Write every number as digits, as given (14h 20m, 8 feeds, 640ml). Never spell numbers out.
+- No medical advice, no health judgements, no comparison with other babies.
+- Never use he, she, him, her, his or hers for the baby. Use the baby's name, or rephrase.`;
+
+export function weeklyFacts({ baby, rows, lastDay, now = new Date() }) {
+  const logged = (r) => r.source !== 'none';
+  const thisWeek = rows.filter(r => r.row_date > addDays(lastDay, -7) && r.row_date <= lastDay && logged(r));
+  const lastWeek = rows.filter(r => r.row_date <= addDays(lastDay, -7) && logged(r));
+  if (thisWeek.length < 4) return null;
+  const milk = (r) => (r.formula_ml ?? 0) + (r.breast_ml ?? 0);
+  const perDay = (rs) => ({
+    sleep: avg(rs, 'sleep_min'), night: avg(rs, 'night_sleep_min'), longest: avg(rs, 'longest_stretch_min'),
+    feeds: avg(rs, 'feeds'), milk: avg(rs.map(r => ({ m: milk(r) })), 'm'), wet: avg(rs, 'wet'), dirty: avg(rs, 'dirty'),
+  });
+  const a = perDay(thisWeek), b = lastWeek.length >= 4 ? perDay(lastWeek) : null;
+  const best = [...thisWeek].sort((x, y) => (y.longest_stretch_min || 0) - (x.longest_stretch_min || 0))[0];
+
+  const changes = [];
+  const cmp = (label, x, y, fmt, min) => {
+    if (x == null || y == null || Math.abs(x - y) < min) return;
+    changes.push(`${label}: ${fmt(y)} a day the week before, ${fmt(x)} this week`);
+  };
+  if (b) {
+    cmp('Sleep', a.sleep, b.sleep, m => hrs(Math.round(m)), 45);
+    cmp('Night sleep', a.night, b.night, m => hrs(Math.round(m)), 30);
+    cmp('Longest stretch (average)', a.longest, b.longest, m => hrs(Math.round(m)), 20);
+    cmp('Feeds', a.feeds, b.feeds, n => `${Math.round(n * 10) / 10}`, 1);
+    if (a.milk && b.milk) cmp('Milk from bottles', a.milk, b.milk, n => `${Math.round(n)}ml`, 50);
+  }
+  return {
+    babyName: baby.name,
+    age: ageText(ageDaysOf(baby, now)),
+    days_logged: thisWeek.length,
+    typical_day_this_week: {
+      sleep: hrs(Math.round(a.sleep)),
+      night_sleep: a.night != null ? hrs(Math.round(a.night)) : null,
+      longest_stretch: hrs(Math.round(a.longest)),
+      feeds: Math.round(a.feeds * 10) / 10,
+      milk_from_bottles_ml: a.milk ? Math.round(a.milk) : null,
+      wet_nappies: a.wet != null ? Math.round(a.wet * 10) / 10 : null,
+      dirty_nappies: a.dirty != null ? Math.round(a.dirty * 10) / 10 : null,
+    },
+    best_night: best?.longest_stretch_min ? `${hrs(best.longest_stretch_min)} in one go, on the night ending ${dayLabel(best.row_date)}` : null,
+    changes_from_week_before: b ? changes : null,
+    range: `${dayLabel(thisWeek[0].row_date)} to ${dayLabel(lastDay)}`,
+  };
+}
+
+export function templateWeekly(f) {
+  const t = f.typical_day_this_week;
+  let text = `A typical day for ${f.babyName} this week: ${t.sleep} of sleep, a longest stretch of about ${t.longest_stretch}, and ${t.feeds} feeds` +
+    (t.milk_from_bottles_ml ? ` with ${t.milk_from_bottles_ml}ml from bottles` : '') + '.';
+  if (f.best_night) text += ` Best night: ${f.best_night}.`;
+  if (f.changes_from_week_before?.length) text += `\n\nCompared with the week before: ${f.changes_from_week_before.join('; ')}.`;
+  else if (f.changes_from_week_before) text += '\n\nA steady week, much like the one before.';
+  return text;
+}
+
+export async function sendWeeklyStories(bot, supabase, queries, now = new Date()) {
+  const caregivers = await queries.allCaregivers();
+  const { data: followers } = await supabase.from('baby_followers').select('baby_id, chat_id');
+  const lastDay = addDays(currentRowDateStr(now), -1);
+  const babies = new Map();
+  for (const c of caregivers) {
+    if (!babies.has(c.babies.id)) babies.set(c.babies.id, { baby: c.babies, chats: new Set() });
+    babies.get(c.babies.id).chats.add(String(c.telegram_user_id));
+  }
+  for (const f of followers || []) babies.get(f.baby_id)?.chats.add(String(f.chat_id));
+
+  let sent = 0;
+  for (const { baby, chats } of babies.values()) {
+    try {
+      const rows = await queries.days(baby.id, addDays(lastDay, -13), lastDay);
+      const facts = weeklyFacts({ baby, rows: rows || [], lastDay, now });
+      if (!facts) continue;
+      let body = null;
+      try {
+        const out = await callGemini(WEEKLY_SYSTEM, JSON.stringify(facts, null, 2), { temperature: 0.5 });
+        if (out && out.length > 100 && out.length < 1800) body = out.replace(/[*_`#]/g, '');
+      } catch (e) { console.error('weekly story AI failed, using template', e.message); }
+      const text = `📖 ${baby.name}'s week (${facts.range})\n\n${body || templateWeekly(facts)}`;
+      for (const id of chats) {
+        await bot.telegram.sendMessage(id, text).then(() => { sent += 1; },
+          e => console.error('weekly story failed for', id, e.description || e.message));
+      }
+    } catch (e) {
+      console.error('weekly story failed for baby', baby.id, e.message);
     }
   }
   return sent;
