@@ -21,7 +21,7 @@ import { supabase } from './db.js';
 import { registerBabyLog } from './babyLog/index.js';
 import { sendProInvoice, handlePreCheckout, handleSuccessfulPayment, handleGrantPro, handleCreateGift, handleRedeem } from './billing.js';
 import { handleFeedback, handleAnnounce } from './feedback.js';
-import { recordErrors, registerHealth } from './health.js';
+import { recordErrors, registerHealth, ownerId } from './health.js';
 import { groupGate } from './babyLog/groups.js';
 import http from 'http';
 
@@ -105,7 +105,7 @@ async function start() {
   initScheduler(bot, { babyLog, supabase });
 
   // Register command menu inside start() so failures are caught and logged
-  await bot.telegram.setMyCommands([
+  const commands = [
     { command: 'switch',    description: '🔄 Switch mode (Prepare / Recover / Tumbuh)' },
     { command: 'log',       description: '📔 Baby log: quick-tap feed / sleep / diaper' },
     { command: 'dashboard', description: '📊 Open the baby log dashboard' },
@@ -126,7 +126,16 @@ async function start() {
     { command: 'about',     description: 'ℹ️ What is Sakina?' },
     { command: 'reset',     description: '⚠️ Reset your profile and start fresh' },
     { command: 'start',     description: '▶️ Restart onboarding' },
-  ]).catch(err => console.warn('setMyCommands failed (non-fatal):', err.message));
+  ];
+  await bot.telegram.setMyCommands(commands)
+    .catch(err => console.warn('setMyCommands failed (non-fatal):', err.message));
+
+  // The owner also sees /health in their menu; nobody else does.
+  if (ownerId()) {
+    await bot.telegram.setMyCommands([...commands, { command: 'health', description: '🩺 Owner: is everything working?' }],
+      { scope: { type: 'chat', chat_id: ownerId() } })
+      .catch(err => console.warn('owner commands failed (non-fatal):', err.message));
+  }
 
   // Group chats see only the commands that work there.
   await bot.telegram.setMyCommands([
