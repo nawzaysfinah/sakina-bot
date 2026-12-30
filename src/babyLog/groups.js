@@ -11,6 +11,7 @@
 import { clock, span, currentRowDateStr } from './format.js';
 import { ageDaysOf } from './brief.js';
 import { fetchFeedWindow } from './feedWindow.js';
+import { progressText, tummyToday } from './tummyTime.js';
 
 export const isGroupId = (chatId) => Number(chatId) < 0;
 const MIN = 60 * 1000;
@@ -38,7 +39,7 @@ export async function sendTo(bot, supabase, chatId, text, extra = {}) {
   }
 }
 
-const quietHours = (now = Date.now()) => { const h = SG_HOUR(now); return h >= 22 || h < 7; };
+export const quietHours = (now = Date.now()) => { const h = SG_HOUR(now); return h >= 22 || h < 7; };
 
 // ── Keeping the group tidy ───────────────────────────────────────────────────
 
@@ -131,7 +132,7 @@ function hm(min) {
 
 // Text only changes when something is logged (all times are clock times, not
 // "5 min ago"), so the card is edited a handful of times a day, not every minute.
-export function cardText({ babyName, events, today, nextFeedMs, now = Date.now() }) {
+export function cardText({ babyName, events, today, nextFeedMs, birthDate = null, now = Date.now() }) {
   const latest = (pred) => events.filter(pred).sort((a, b) => new Date(b.start_at) - new Date(a.start_at))[0];
   const sleep = latest(e => e.kind === 'sleep');
   const feed = latest(e => e.kind === 'feed');
@@ -142,6 +143,10 @@ export function cardText({ babyName, events, today, nextFeedMs, now = Date.now()
   else if (sleep) lines.push(`☀️ Awake since ${clock(sleep.end_at)} (slept ${span(new Date(sleep.end_at) - new Date(sleep.start_at))})`);
   if (feed) lines.push(`🍼 Last feed ${clock(feed.start_at)}, ${feedText(feed.detail)}`);
   if (nappy) lines.push(`🧷 Last nappy ${clock(nappy.start_at)}, ${nappyText(nappy.detail)}`);
+  // Running: a clock time only, so the card isn't edited every minute.
+  const tummy = tummyToday(events, { now, birthDate });
+  if (tummy.running) lines.push(`🐢 On tummy time since ${clock(tummy.running.start_at)}`);
+  else if (tummy.minutes) lines.push(`🐢 Tummy time today: ${progressText(tummy)}${tummy.minutes >= tummy.goal ? ' 🎉' : ''}`);
   if (lines.length === 2) lines.push('Nothing logged in the last two days.');
   if (nextFeedMs && nextFeedMs > now - 30 * MIN && feed) lines.push(`⏰ Next feed likely around ${clock(nextFeedMs)}`);
 
@@ -162,7 +167,7 @@ async function buildCard(supabase, queries, babyId, now = Date.now()) {
   const { data: owner } = await supabase.from('users').select('baby_name, baby_dob').eq('id', babyId).maybeSingle();
   const { data: events } = await supabase.from('baby_events')
     .select('kind, start_at, end_at, detail')
-    .eq('baby_id', babyId).eq('source', 'tap').in('kind', ['sleep', 'feed', 'diaper'])
+    .eq('baby_id', babyId).eq('source', 'tap').in('kind', ['sleep', 'feed', 'diaper', 'tummy'])
     .gte('start_at', new Date(now - 48 * 60 * MIN).toISOString())
     .lte('start_at', new Date(now).toISOString());
   const day = currentRowDateStr(new Date(now));
@@ -173,7 +178,7 @@ async function buildCard(supabase, queries, babyId, now = Date.now()) {
     nextFeedMs = await fetchFeedWindow(babyId, lastFeed.detail, lastFeed.start_at, supabase, owner?.baby_dob)
       .then(w => w.predictedMs).catch(() => null);
   }
-  return cardText({ babyName: owner?.baby_name || 'Baby', events: events || [], today: rows?.find(r => r.row_date === day), nextFeedMs, now });
+  return cardText({ babyName: owner?.baby_name || 'Baby', events: events || [], today: rows?.find(r => r.row_date === day), nextFeedMs, birthDate: owner?.baby_dob, now });
 }
 
 async function pin(bot, chatId, msgId) {

@@ -9,6 +9,7 @@ import { setFeedReminder, clearFeedReminder, getFeedReminder, setAutoFeedReminde
 import { fetchFeedWindow, feedVolumeGuidance } from './feedWindow.js';
 import { isPro, proUpsellText, proUpsellKeyboard } from '../billing.js';
 import { getCombos, saveCombo, deleteCombo, comboLabel } from './combos.js';
+import { sessionMinutes } from './tummyTime.js';
 
 const UNDO_MINUTES  = 30;
 
@@ -180,6 +181,8 @@ function daySummary(events, now, birthDate = null) {
 
   if (sleepMs) lines.push(`😴 ${span(sleepMs)}`);
   if (wet || dirty) lines.push(`🧷 W${wet} D${dirty}`);
+  const tummyMin = Math.round(events.filter(e => e.kind === 'tummy').reduce((s, e) => s + sessionMinutes(e, now), 0));
+  if (tummyMin) lines.push(`🐢 ${tummyMin}m tummy time`);
 
   return lines.join('\n');
 }
@@ -220,6 +223,9 @@ function formatTodayEvents(events, babyName, rowDate = currentSgtDate(), now = n
       label = k === 'wet+dirty' ? '💧💩 Diaper' : k === 'wet' ? '💧 Wet' : '💩 Dirty';
     } else if (e.kind === 'note') {
       label = `📝 ${e.detail?.text || '(note)'}`;
+    } else if (e.kind === 'tummy') {
+      const m = Math.round(sessionMinutes(e, now));
+      label = e.end_at ? `🐢 Tummy time ${m}m` : `🐢 On tummy (${m}m so far)`;
     } else {
       label = e.kind;
     }
@@ -321,6 +327,7 @@ function eventDeleteLabel(e) {
     const snippet = e.detail?.text ? ` "${e.detail.text.slice(0, 30)}${e.detail.text.length > 30 ? '…' : ''}"` : '';
     return `📝 ${t}${snippet}`;
   }
+  if (e.kind === 'tummy') return `🐢 ${t}${e.end_at ? ` · ${Math.round(sessionMinutes(e))}m` : ' (running)'}`;
   return `${e.kind} ${t}`;
 }
 
@@ -353,7 +360,8 @@ function periodNavKeyboard() {
 
 function keyboard(pro = true, combos = []) {
   const rows = [
-    [Markup.button.callback('🍼 Feed', 'tap:feed'), Markup.button.callback('😴 Sleep', 'tap:sleep')],
+    [Markup.button.callback('🍼 Feed', 'tap:feed'), Markup.button.callback('😴 Sleep', 'tap:sleep'),
+      Markup.button.callback('🐢 Tummy', 'tummy:open')],
     [Markup.button.callback('💧 Wet', 'tap:wet'), Markup.button.callback('💩 Dirty', 'tap:dirty'),
       Markup.button.callback('💧💩 Both', 'tap:both')],
     [Markup.button.callback('📝 Note', 'tap:note'), Markup.button.callback('🤽 Pump', 'tap:pump'),
@@ -1308,7 +1316,7 @@ export function registerTapLog(bot, { supabase, queries }) {
       }
       if (!made) return `Nothing of yours to undo from the last ${UNDO_MINUTES} minutes.`;
       await supabase.from('baby_events').delete().eq('id', made.id);
-      return `Undone: ${made.kind} at ${clock(made.start_at)}`;
+      return `Undone: ${made.kind === 'tummy' ? 'tummy time' : made.kind} at ${clock(made.start_at)}`;
     },
     async history(ctx, baby) {
       const today          = currentSgtDate();

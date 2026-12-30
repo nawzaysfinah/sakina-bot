@@ -9,6 +9,7 @@
 import { addDays, currentRowDateStr, clock, dayLabel } from './format.js';
 import { ageDaysOf } from './brief.js';
 import { callGemini } from '../services/claude.js';
+import { goalFor, sessionMinutes } from './tummyTime.js';
 
 // "1h 5m", "45m", "2h"
 const hrs = (min) => {
@@ -42,7 +43,7 @@ function ageText(ageDays) {
   return `${Math.floor(ageDays / 30.4)} months old`;
 }
 
-export function buildFacts({ baby, rows, day, weightKg, now = new Date() }) {
+export function buildFacts({ baby, rows, day, weightKg, tummyMin = 0, now = new Date() }) {
   const today = rows.find(r => r.row_date === day);
   if (!today || today.source === 'none') return null;
   const week = rows.filter(r => r.row_date < day && r.source !== 'none');
@@ -105,6 +106,8 @@ export function buildFacts({ baby, rows, day, weightKg, now = new Date() }) {
       breast_milk_ml: hasMl ? today.breast_ml : null,
       wet_nappies: today.wet,
       dirty_nappies: today.dirty,
+      // Only when some was logged: a zero may just mean nobody logged it.
+      tummy_time: tummyMin > 0 ? `${tummyMin}m (goal for this age: about ${goalFor(baby.birth_date, now.getTime())}m a day)` : null,
     },
     week_average: week.length >= 3 ? {
       days: week.length,
@@ -132,6 +135,7 @@ Rules:
 - Write every number as digits, the way it is given (14h, 2h 30m, 600ml, 9 feeds). Never spell numbers out.
 - No medical advice, no diagnosis, no reassurance about health. Don't mention anything to watch out for; that is added separately.
 - If a number is marked as probably incomplete, say so lightly.
+- If tummy time is given, mention it in one short clause with its goal, encouragingly.
 - Compare only sleep and feeds with the typical ranges. Report nappies as plain counts, with no comparison or judgement.
 - Never use he, she, him, her, his or hers for the baby. Use the baby's name, or rephrase.`;
 
@@ -140,6 +144,7 @@ export function templateSummary(f) {
   const parts = [`${f.babyName} slept ${t.sleep} (longest stretch ${t.longest_stretch}) and had ${t.feeds} feeds`];
   if (t.formula_ml || t.breast_milk_ml) parts.push(`with ${(t.formula_ml || 0) + (t.breast_milk_ml || 0)}ml from bottles`);
   let text = parts.join(' ') + `. Nappies: ${t.wet_nappies ?? '?'} wet, ${t.dirty_nappies ?? '?'} dirty.`;
+  if (t.tummy_time) text += ` Tummy time: ${t.tummy_time}.`;
   if (f.typical_for_age.sleep) text += ` Babies ${f.age} usually sleep ${f.typical_for_age.sleep}.`;
   if (f.week_average) text += ` Over the past ${f.week_average.days} days the average was ${f.week_average.sleep} of sleep and ${f.week_average.feeds} feeds.`;
   if (f.trends.length) text += ` ${f.trends.join('. ')}.`;
@@ -190,12 +195,13 @@ export async function sendDailySummaries(bot, supabase, queries, now = new Date(
   let sent = 0;
   for (const { baby, parents, others } of babies.values()) {
     try {
-      const [rows, weightKg, events] = await Promise.all([
+      const [rows, weightKg, events, tummyMin] = await Promise.all([
         queries.days(baby.id, addDays(day, -7), day),
         latestWeightKg(supabase, baby.id),
         dayEvents(supabase, baby.id, day),
+        tummyMinutes(supabase, baby.id, day),
       ]);
-      const facts = buildFacts({ baby, rows: rows || [], day, weightKg, now });
+      const facts = buildFacts({ baby, rows: rows || [], day, weightKg, tummyMin, now });
       if (!facts) continue; // nothing logged today
       const body = await writeSummary(facts);
       const rhythm = rhythmNote({ babyName: baby.name, events, day });
@@ -227,6 +233,14 @@ const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[Math.
 export function dayBounds(day) {
   const end = new Date(`${day}T19:00:00+08:00`).getTime();
   return { start: end - 24 * 60 * MIN, end };
+}
+
+async function tummyMinutes(supabase, babyId, day) {
+  const { start, end } = dayBounds(day);
+  const { data } = await supabase.from('baby_events').select('start_at, end_at')
+    .eq('baby_id', babyId).eq('source', 'tap').eq('kind', 'tummy').not('end_at', 'is', null)
+    .gte('start_at', new Date(start).toISOString()).lt('start_at', new Date(end).toISOString());
+  return Math.round((data || []).reduce((s, e) => s + sessionMinutes(e), 0));
 }
 
 async function dayEvents(supabase, babyId, day) {

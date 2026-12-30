@@ -105,6 +105,22 @@ export function initScheduler(bot, { babyLog, supabase } = {}) {
     } catch (e) { await alertOwner(bot, 'Weekly story', e); }
   }, { timezone: 'Asia/Singapore' });
 
+  // ── Every 5 minutes — tummy time nudges and forgotten timers ──
+  // tummyTime.js decides when (daytime, awake, not just fed, at most 3 a day).
+  let tummyRunning = false;
+  cron.schedule('*/5 * * * *', async () => {
+    if (!babyLogRef || !supabaseRef || tummyRunning) return;
+    tummyRunning = true;
+    try {
+      const { sendTummyReminders } = await import('./babyLog/tummy.js');
+      await sendTummyReminders(botInstance, supabaseRef, babyLogRef.queries);
+    } catch (e) {
+      await alertOwner(bot, 'Tummy time reminders', e);
+    } finally {
+      tummyRunning = false;
+    }
+  });
+
   // ── Every minute — family updates: quiet messages, group cards, records ──
   let notifying = false;
   cron.schedule('* * * * *', async () => {
