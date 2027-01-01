@@ -12,6 +12,7 @@ import { clock, span, currentRowDateStr } from './format.js';
 import { ageDaysOf } from './brief.js';
 import { fetchFeedWindow } from './feedWindow.js';
 import { progressText, tummyToday } from './tummyTime.js';
+import { cardLine, wakeFor } from './wake.js';
 
 export const isGroupId = (chatId) => Number(chatId) < 0;
 const MIN = 60 * 1000;
@@ -132,7 +133,7 @@ function hm(min) {
 
 // Text only changes when something is logged (all times are clock times, not
 // "5 min ago"), so the card is edited a handful of times a day, not every minute.
-export function cardText({ babyName, events, today, nextFeedMs, birthDate = null, now = Date.now() }) {
+export function cardText({ babyName, events, today, nextFeedMs, birthDate = null, wake = null, now = Date.now() }) {
   const latest = (pred) => events.filter(pred).sort((a, b) => new Date(b.start_at) - new Date(a.start_at))[0];
   const sleep = latest(e => e.kind === 'sleep');
   const feed = latest(e => e.kind === 'feed');
@@ -140,7 +141,12 @@ export function cardText({ babyName, events, today, nextFeedMs, birthDate = null
 
   const lines = [`👶 ${babyName}, right now`, ''];
   if (sleep && !sleep.end_at) lines.push(`😴 Asleep since ${clock(sleep.start_at)}`);
-  else if (sleep) lines.push(`☀️ Awake since ${clock(sleep.end_at)} (slept ${span(new Date(sleep.end_at) - new Date(sleep.start_at))})`);
+  else if (sleep) {
+    lines.push(`☀️ Awake since ${clock(sleep.end_at)} (slept ${span(new Date(sleep.end_at) - new Date(sleep.start_at))})`);
+    // Only when it's about this same wake-up, in case the two lists disagree.
+    const next = wake && wake.since === new Date(sleep.end_at).getTime() && cardLine(babyName, wake);
+    if (next) lines.push(next);
+  }
   if (feed) lines.push(`🍼 Last feed ${clock(feed.start_at)}, ${feedText(feed.detail)}`);
   if (nappy) lines.push(`🧷 Last nappy ${clock(nappy.start_at)}, ${nappyText(nappy.detail)}`);
   // Running: a clock time only, so the card isn't edited every minute.
@@ -178,7 +184,8 @@ async function buildCard(supabase, queries, babyId, now = Date.now()) {
     nextFeedMs = await fetchFeedWindow(babyId, lastFeed.detail, lastFeed.start_at, supabase, owner?.baby_dob)
       .then(w => w.predictedMs).catch(() => null);
   }
-  return cardText({ babyName: owner?.baby_name || 'Baby', events: events || [], today: rows?.find(r => r.row_date === day), nextFeedMs, birthDate: owner?.baby_dob, now });
+  const wake = await wakeFor(supabase, babyId, owner?.baby_dob, now).catch(() => null);
+  return cardText({ babyName: owner?.baby_name || 'Baby', events: events || [], today: rows?.find(r => r.row_date === day), nextFeedMs, birthDate: owner?.baby_dob, wake, now });
 }
 
 async function pin(bot, chatId, msgId) {

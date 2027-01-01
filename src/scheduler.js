@@ -121,6 +121,22 @@ export function initScheduler(bot, { babyLog, supabase } = {}) {
     }
   });
 
+  // ── Every 5 minutes — nap heads-up near the end of the usual wake window ──
+  // wakeWindow.js decides when (daytime, learned window, once per wake-up).
+  let napRunning = false;
+  cron.schedule('*/5 * * * *', async () => {
+    if (!babyLogRef || !supabaseRef || napRunning) return;
+    napRunning = true;
+    try {
+      const { sendNapHeadsUps } = await import('./babyLog/wake.js');
+      await sendNapHeadsUps(botInstance, supabaseRef, babyLogRef.queries);
+    } catch (e) {
+      await alertOwner(bot, 'Nap heads-up', e);
+    } finally {
+      napRunning = false;
+    }
+  });
+
   // ── Every minute — family updates: quiet messages, group cards, records ──
   let notifying = false;
   cron.schedule('* * * * *', async () => {

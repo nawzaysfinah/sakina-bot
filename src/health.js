@@ -77,7 +77,7 @@ async function healthReport(supabase) {
   const web = process.env.DASHBOARD_URL || 'https://sakina-dashboard.vercel.app';
 
   // All checks at once, so the slowest one sets the wait, not the sum.
-  const [db, webStatus, last, fam, grp, jobs, tummySetup, tummyRun] = await Promise.all([
+  const [db, webStatus, last, fam, grp, jobs, tummySetup, tummyRun, napSetup, napRun] = await Promise.all([
     timed(() => supabase.from('users').select('id').limit(1)),
     (async () => {
       const t = Date.now();
@@ -91,6 +91,8 @@ async function healthReport(supabase) {
       .in('job', [...DAILY.map(([j]) => j), 'notify']).order('ran_at', { ascending: false }).limit(200)),
     timed(() => supabase.from('users').select('tummy_reminders').limit(1)),
     timed(() => supabase.from('job_runs').select('ran_at').eq('job', 'tummy_nudge').order('ran_at', { ascending: false }).limit(1)),
+    timed(() => supabase.from('users').select('nap_reminders').limit(1)),
+    timed(() => supabase.from('job_runs').select('ran_at').eq('job', 'nap_heads_up').order('ran_at', { ascending: false }).limit(1)),
   ]);
 
   lines.push(db.error ? `Database: ❌ ${db.error.message}` : `Database: ✅ ${db.ms}ms`);
@@ -101,6 +103,8 @@ async function healthReport(supabase) {
   lines.push(fam.error ? `Family followers: ❌ ${timedOut(fam) ? fam.error.message : 'tables missing (run supabase_family.sql)'}` : `Family followers: ${fam.count}`);
   if (tummySetup.error) lines.push(`Tummy time: ❌ ${timedOut(tummySetup) ? tummySetup.error.message : 'run supabase_tummy.sql'}`);
   else lines.push(`Tummy time: last reminder ${tummyRun.data?.[0] ? ago(new Date(tummyRun.data[0].ran_at).getTime()) : 'none yet'}`);
+  if (napSetup.error) lines.push(`Nap heads-up: ❌ ${timedOut(napSetup) ? napSetup.error.message : 'run supabase_wake.sql'}`);
+  else lines.push(`Nap heads-up: last sent ${napRun.data?.[0] ? ago(new Date(napRun.data[0].ran_at).getTime()) : 'none yet'}`);
   if (grp.error) lines.push(`Group live cards: ❌ ${timedOut(grp) ? grp.error.message : 'run supabase_groups.sql'}`);
   else if (grp.data?.length) lines.push(`Group chats: ${grp.data.length} (${grp.data.filter(g => g.live_msg_id).length} with a live card)`);
 

@@ -5,6 +5,7 @@
 
 import { Markup } from 'telegraf';
 import { clock, span, statusLine, nightStatusLine, currentRowDateStr, addDays, dayLabel, hrs } from './format.js';
+import { statusText as wakeStatusText, wakeFor } from './wake.js';
 import { setFeedReminder, clearFeedReminder, getFeedReminder, setAutoFeedReminders, clearAutoFeedReminders, setPumpReminder, getPumpReminder, clearPumpReminder } from './feedReminder.js';
 import { fetchFeedWindow, feedVolumeGuidance } from './feedWindow.js';
 import { isPro, proUpsellText, proUpsellKeyboard } from '../billing.js';
@@ -367,7 +368,7 @@ function keyboard(pro = true, combos = []) {
     [Markup.button.callback('📝 Note', 'tap:note'), Markup.button.callback('🤽 Pump', 'tap:pump'),
       Markup.button.callback('💊 PD', 'tap:pd'), Markup.button.callback('📋 Today', 'tap:history')],
     [Markup.button.callback('↩️ Undo last', 'tap:undo'), Markup.button.callback('⏰', 'tap:remind'),
-      Markup.button.callback('🔄', 'tap:refresh')],
+      Markup.button.callback('☀️', 'wake:open'), Markup.button.callback('🔄', 'tap:refresh')],
   ];
   if (!pro) rows.push([Markup.button.callback('⭐ Upgrade to Pro — unlock 🔮 predictions', 'billing_pro')]);
   return Markup.inlineKeyboard(rows);
@@ -513,17 +514,19 @@ export function registerTapLog(bot, { supabase, queries }) {
       isPro(ctx.from.id),
     ]);
     const now = new Date();
-    const [fw, combos] = await Promise.all([
+    const [fw, combos, wake] = await Promise.all([
       (st?.last_feed && pro)
         ? fetchFeedWindow(baby.id, st.last_feed.detail, new Date(st.last_feed.start_at), supabase, baby.birth_date)
         : Promise.resolve(null),
       pro ? getCombos(supabase, baby.id) : Promise.resolve([]),
+      st?.sleep?.ongoing ? null : wakeFor(supabase, baby.id, baby.birth_date, now.getTime()).catch(() => null),
     ]);
     const timer = latchTimerLine(ctx.from.id, now);
     const sl    = isSgtNight(now)
       ? nightStatusLine(st, now, baby.birth_date, fw)
       : statusLine(st, now, baby.birth_date, names, fw);
-    const status = timer ? `${timer}\n${sl}` : sl;
+    const wakeLine = wakeStatusText(wake, now.getTime());
+    const status = [timer, sl, wakeLine].filter(Boolean).join('\n');
     const text  = `${baby.name} · ${clock(now)}\n\n${status}${note ? `\n\n✓ ${note}` : ''}`;
     const lSide = activeLatch.get(String(ctx.from.id))?.side;
     const kb    = timer ? latchTimerKeyboard(lSide === 'left' ? 'L' : lSide === 'right' ? 'R' : lSide === 'both' ? 'B' : null) : keyboard(pro, combos);

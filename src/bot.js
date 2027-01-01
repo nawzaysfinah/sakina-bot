@@ -110,6 +110,7 @@ async function start() {
     { command: 'log',       description: '📔 Baby log: quick-tap feed / sleep / diaper' },
     { command: 'dashboard', description: '📊 Open the baby log dashboard' },
     { command: 'tummy',     description: '🐢 Tummy time: timer, today\'s goal, reminders' },
+    { command: 'wake',      description: '☀️ Wake windows: time awake, next sleep, nap heads-up' },
     { command: 'newbaby',   description: '🤍 Set up a baby profile' },
     { command: 'urgent',    description: '🚨 Emergency danger signs & contacts' },
     { command: 'undo',      description: '↩️ Unmark last logged task' },

@@ -25,6 +25,7 @@ import { registerTapLog } from './tap.js';
 import { registerFamily } from './family.js';
 import { registerGroups } from './groups.js';
 import { registerTummy } from './tummy.js';
+import { registerWake } from './wake.js';
 import { createQueries } from './query.js';
 import { createMiniAppHandler, verifyInitData } from './miniapp/server.js';
 import { BABY_TOOLS, BABY_TOOLS_PROMPT, runBabyTool } from './tools.js';
@@ -45,6 +46,7 @@ export function registerBabyLog(bot, {
   registerFamily(bot, { supabase, queries });
   registerGroups(bot, { supabase, queries });
   registerTummy(bot, { supabase, queries });
+  registerWake(bot, { supabase, queries });
 
   // /dashboard and /logs are registered in tap.js (text-based day view + navigation)
 
